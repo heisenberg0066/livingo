@@ -41,7 +41,7 @@ async function readOrCreate(dir: string, subject: string): Promise<VapidRecord> 
 
 export async function sendPush(
   subscription: PushSubscriptionJSON,
-  payload: { title: string; body: string; url?: string },
+  payload: { title: string; body: string; url?: string; tag?: string },
 ): Promise<"ok" | "gone" | "error"> {
   try {
     await sendNotification(subscription, JSON.stringify(payload));

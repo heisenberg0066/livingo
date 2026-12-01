@@ -93,4 +93,5 @@ export interface PushSubscriptionJSON {
     p256dh: string;
     auth: string;
   };
+  platform?: "web" | "fcm";
 }

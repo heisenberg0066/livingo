@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
+import { postedNotice, repliedNotice } from "../shared/notifyText.ts";
 import { loadVapid, sendPush } from "./push.ts";
 import { Store } from "./store.ts";
 
@@ -19,14 +20,11 @@ store.onPairChange((pairId, event) => {
   notify(pairId);
   if (event.type !== "word-created" && event.type !== "word-replied") return;
   const actorId = event.type === "word-created" ? event.word.authorId : event.word.replyAuthorId ?? "";
-  const payload = {
-    title: "Livingo",
-    body:
-      event.type === "word-created"
-        ? `${store.displayName(event.word.authorId)} posted ${event.word.text}. Your turn to reply.`
-        : `${store.displayName(actorId)} replied ${event.word.replyText}.`,
-    url: `/words/${event.word.id}`,
-  };
+  const notice =
+    event.type === "word-created"
+      ? postedNotice(store.displayName(event.word.authorId), 1, event.word.language)
+      : repliedNotice(store.displayName(actorId));
+  const payload = { ...notice, url: `/words/${event.word.id}`, tag: event.type === "word-created" ? `livingo-post-${event.word.id}` : `livingo-reply-${event.word.id}` };
   for (const sub of store.partnerSubscriptions(pairId, actorId)) {
     void sendPush(sub, payload).then((result) => {
       if (result === "gone") void store.forgetPushEndpoint(sub.endpoint);
@@ -42,8 +40,9 @@ async function reminders(): Promise<void> {
     for (const sub of item.subs) {
       const result = await sendPush(sub, {
         title: "Livingo",
-        body: "It's your turn on Livingo before the day closes.",
-        url: "/add",
+        body: item.body,
+        url: "/",
+        tag: `livingo-reminder-${item.date}`,
       });
       if (result === "gone") await store.forgetPushEndpoint(sub.endpoint);
     }

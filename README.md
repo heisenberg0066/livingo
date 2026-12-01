@@ -117,14 +117,17 @@ Out of the box the APK opens in demo mode, so it is useful before any server exi
 
 ## Notifications
 
-| | Evening reminder if today's word is missing | When the other person adds a word |
-| --- | --- | --- |
-| App open, any mode | Yes, at the time you set (default 20:00 in your time zone) | In-app banner |
-| Android app, closed | Yes, a local notification scheduled on the phone | Banner the next time the app is open. A browser pointed at the sync server also gets web push |
-| Installed PWA and the sync server | Web push, including iOS home screen on 16.4+ over HTTPS | Web push |
-| Supabase | On-device reminder while the app is open, and the Android local notification | Banner while open. Locked-screen push only if you deploy the optional function |
+Turn them on from **Pair → Turn on notifications**. The prompt comes from that tap, which is what iOS requires.
 
-Turn them on from **Pair → Turn on reminders**. The browser or phone will ask permission there, not on the first screen.
+| | Evening reminder if your post or reply is still open | When the other person posts or replies |
+| --- | --- | --- |
+| iPhone Home Screen (iOS 16.4+) | Web push at your time, with the time left | Web push |
+| Android app | A local notification at your time. The server does not send a second one. | Needs a Firebase project. Until then, the banner shows while the app is open. |
+| App open | One banner. A subscribed phone does not also raise a second system alert from the page. | In-app banner, plus the push above |
+
+The home-screen widget on Android shows the streak, whose turn it is, and the time left. It refreshes while the app is open and about every half hour after that.
+
+Run [`supabase/migrations/004_notify.sql`](supabase/migrations/004_notify.sql) on the live database before deploying the notify function. It only adds a column and a new log table.
 
 ## Cards, quiz, and search
 
@@ -150,8 +153,8 @@ You can use the whole interface, the sample pair, the quiz, and a single-browser
 | --- | --- |
 | Two phones staying in sync, no third-party account | A machine that runs `npm start`, reachable by both phones. HTTPS if the iPhone should get background push. |
 | Hosted sync | A free Supabase project, anonymous sign-ins on, `supabase/schema.sql` applied, the project URL and anon key pasted into Connection. |
-| Supabase locked-screen push | VAPID keys and the `notify` function deployed. Skip this if you use the sync server. |
+| Supabase locked-screen push | VAPID keys, the `notify` function, a database webhook, and the evening cron. Android instant alerts also need a Firebase project. |
 | Swedish or French speech on Android | The `sv-SE` and `fr-FR` system voices, if the phone did not ship with them. |
 | A Play Store listing | Your own upload keystore. The debug APK does not need one. |
 
-No email service, no Firebase project, and no Apple developer account are required for the website, the home-screen app, or the sideloaded APK.
+No email service and no Apple developer account are required for the website, the home-screen app, or the sideloaded APK. Instant alerts inside the Android app need a free Firebase project. The iPhone home-screen app does not.

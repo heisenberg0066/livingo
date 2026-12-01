@@ -93,7 +93,15 @@ create table if not exists public.push_subscriptions (
   endpoint text not null unique,
   p256dh text not null,
   auth text not null,
+  platform text not null default 'web' check (platform in ('web', 'fcm')),
   created_at timestamptz not null default now()
+);
+
+create table if not exists public.reminder_log (
+  member_id uuid not null references public.members (id) on delete cascade,
+  local_date date not null,
+  sent_at timestamptz not null default now(),
+  primary key (member_id, local_date)
 );
 
 create index if not exists members_pair_idx on public.members (pair_id);
@@ -260,12 +268,20 @@ begin
   if char_length(trim(p_display_name)) < 1 or char_length(trim(p_display_name)) > 24 then
     raise exception 'Add a display name.';
   end if;
-  if (select count(*) from public.members) >= 2 then
-    raise exception 'This Livingo is private.';
-  end if;
   select * into v_pair from public.pairs where code = upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g'));
   if not found then
     raise exception 'That code doesn''t match a pair.';
+  end if;
+  -- Rejoin: same code + same language + same name moves that seat to this device.
+  update public.members
+     set user_id = auth.uid(), timezone = trim(p_timezone)
+   where pair_id = v_pair.id and teaches = p_teaches
+     and lower(trim(display_name)) = lower(trim(p_display_name));
+  if found then
+    return;
+  end if;
+  if (select count(*) from public.members) >= 2 then
+    raise exception 'This Livingo is private.';
   end if;
   insert into public.members (pair_id, user_id, display_name, teaches, timezone)
   values (v_pair.id, auth.uid(), trim(p_display_name), p_teaches, trim(p_timezone));
@@ -291,7 +307,8 @@ revoke all on
   public.words,
   public.attachments,
   public.srs_states,
-  public.push_subscriptions
+  public.push_subscriptions,
+  public.reminder_log
 from anon, authenticated;
 grant select, insert, update, delete on
   public.pairs,
@@ -311,6 +328,7 @@ alter table public.words enable row level security;
 alter table public.attachments enable row level security;
 alter table public.srs_states enable row level security;
 alter table public.push_subscriptions enable row level security;
+alter table public.reminder_log enable row level security;
 
 drop policy if exists "read own pair" on public.pairs;
 create policy "read own pair" on public.pairs

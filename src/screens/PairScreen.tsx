@@ -1,13 +1,16 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { LANGUAGES } from "../../shared/languages.ts";
+import { reminderNotice, sessionPulse } from "../../shared/notifyText.ts";
 import { computeStreak } from "../../shared/streak.ts";
+import { localDate, nextReminderInstant } from "../../shared/time.ts";
 import { Shell } from "../components/Chrome.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../components/ui/dialog.tsx";
 import { FieldError, Input, Label } from "../components/ui/field.tsx";
 import { useApp } from "../context/AppContext.tsx";
 import { appPath, connectionLabel, resolveApiUrl } from "../lib/connection.ts";
+import { registerAndroidPush } from "../lib/androidPush.ts";
 import { isIosBrowser, isNativeApp, isStandalone } from "../lib/native.ts";
 import { PUSH_FLAG, subscribeWebPush } from "../lib/notify.ts";
 import { enableNativeReminders } from "../lib/reminders.ts";
@@ -19,40 +22,85 @@ export function PairScreen() {
   const [zoneQuery, setZoneQuery] = useState("");
   const [hideInstall, setHideInstall] = useState(() => localStorage.getItem("livingo.hideInstall") === "1");
   const [dropId, setDropId] = useState<string | null>(null);
+  const [subscribed, setSubscribed] = useState(() => localStorage.getItem(PUSH_FLAG) === "1");
   const { busy, error, run } = useBusy();
   if (!me || !session) return null;
 
   const time = `${String(me.reminderHour).padStart(2, "0")}:${String(me.reminderMinute).padStart(2, "0")}`;
   const zoneMatches = zones().filter((zone) => zone.toLowerCase().includes(zoneQuery.toLowerCase())).slice(0, 6);
-  const owes = streaks.some((streak) => {
-    const count = words.filter((word) => word.streakId === streak.id && word.authorId === me.id && word.localDate === app.streak?.today).length;
-    return count < streak.dailyLimit;
+  const pulse = sessionPulse({
+    members: session.members.map((member) => ({
+      id: member.id,
+      timezone: member.timezone,
+      teaches: member.teaches,
+      displayName: member.displayName,
+    })),
+    streaks: streaks.map((streak) => ({
+      id: streak.id,
+      startDate: streak.startDate,
+      starterId: streak.starterId || streak.createdBy,
+      createdBy: streak.createdBy,
+      dailyLimit: streak.dailyLimit,
+    })),
+    words: words.map((word) => ({
+      streakId: word.streakId,
+      id: word.id,
+      authorId: word.authorId,
+      localDate: word.localDate,
+      replyText: word.replyText,
+    })),
+    viewerId: me.id,
+    timezone: me.timezone,
+    now: new Date(),
   });
 
-  async function enableNotifications() {
-    if (isNativeApp()) {
-      await enableNativeReminders(me!, owes);
-    }
-    if ("Notification" in window) {
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted" && !isNativeApp()) {
-        throw new Error("Notifications are blocked. Allow them for this site, then try again.");
-      }
-    }
+  async function loadPublicKey(): Promise<string> {
     if (connection.mode === "server") {
       const url = resolveApiUrl(connection);
       const response = await fetch(`${url}/api/vapid-public`);
       if (!response.ok) throw new Error("The sync server didn't share its push key.");
       const data = (await response.json()) as { publicKey?: string };
       if (!data.publicKey) throw new Error("The sync server has no push key yet.");
-      const subscription = await subscribeWebPush(data.publicKey);
-      await repo.savePush(subscription);
-      localStorage.setItem(PUSH_FLAG, "1");
-    } else if (connection.mode === "supabase" && connection.vapidPublicKey) {
-      const subscription = await subscribeWebPush(connection.vapidPublicKey);
-      await repo.savePush(subscription);
-      localStorage.setItem(PUSH_FLAG, "1");
+      return data.publicKey;
     }
+    if (connection.mode === "local") {
+      throw new Error("Notifications start once this device is on Supabase or the sync server.");
+    }
+    if (connection.vapidPublicKey) return connection.vapidPublicKey;
+    const response = await fetch(`${connection.supabaseUrl.replace(/\/$/, "")}/functions/v1/notify`, {
+      headers: { apikey: connection.supabaseAnonKey, Authorization: `Bearer ${connection.supabaseAnonKey}` },
+    });
+    if (!response.ok) throw new Error("The notify function isn't deployed yet. Add Livingo to your Home Screen, then try again after it's live.");
+    const data = (await response.json()) as { publicKey?: string };
+    if (!data.publicKey) throw new Error("The notify function has no public key yet.");
+    return data.publicKey;
+  }
+
+  async function enableNotifications() {
+    if ("Notification" in window) {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted" && !isNativeApp()) {
+        throw new Error("Notifications are blocked. Allow them for this site, then try again.");
+      }
+    }
+    if (isNativeApp()) {
+      const now = new Date();
+      const when = nextReminderInstant(me!.timezone, me!.reminderHour, me!.reminderMinute, now, false);
+      const sameDay = localDate(me!.timezone, when) === localDate(me!.timezone, now);
+      const body = pulse.owes
+        ? reminderNotice(pulse.count, Math.max(0, pulse.deadlineMs - when.getTime())).body
+        : "Your Livingo turn is done for today.";
+      await enableNativeReminders(me!, pulse.owes && sameDay, body);
+      localStorage.setItem(PUSH_FLAG, "1");
+      setSubscribed(true);
+      await registerAndroidPush((subscription) => repo.savePush(subscription));
+      return;
+    }
+    const publicKey = await loadPublicKey();
+    const subscription = await subscribeWebPush(publicKey);
+    await repo.savePush({ ...subscription, platform: "web" });
+    localStorage.setItem(PUSH_FLAG, "1");
+    setSubscribed(true);
   }
 
   return (
@@ -134,14 +182,15 @@ export function PairScreen() {
           <Link to="/streaks/new">New streak</Link>
         </Button>
 
-        <h2 className="mt-8 font-display text-2xl">Evening reminder</h2>
+        <h2 className="mt-8 font-display text-2xl">Notifications</h2>
         <p className="mt-1 text-sm font-bold text-muted">
-          {connection.mode === "server"
-            ? "With push on, the server nudges you at this time if today's word is missing, and when your friend adds a card."
-            : isNativeApp()
-              ? "Android can remind you at this time even if Livingo is closed. You'll also see a banner when your friend adds a card while the app is open."
-              : "While Livingo is open you'll get a reminder at this time. Install it, or use the sync server, for a nudge when the app is closed."}
+          {isNativeApp()
+            ? "Android reminds you at this time if your post or reply is still open, with the time left on the streak. Instant alerts when your friend posts need Firebase on this build. The iPhone home-screen app gets those through web push."
+            : isIosBrowser()
+              ? "Add Livingo to your Home Screen first (iOS 16.4 or newer). Then tap the button below. The permission prompt has to come from that tap."
+              : "Tap the button to allow notifications. You'll hear when it's your turn to reply, when your friend replies, and in the evening if your turn is still open."}
         </p>
+        <p className="mt-2 text-sm font-extrabold text-leaf-dark">{subscribed ? "This device is subscribed." : "This device is not subscribed yet."}</p>
         <Label htmlFor="reminder" className="mt-3">
           Time
         </Label>
@@ -157,7 +206,7 @@ export function PairScreen() {
           }}
         />
         <Button className="mt-3" type="button" disabled={busy} onClick={() => void run(enableNotifications)}>
-          <span>Turn on reminders</span>
+          <span>Turn on notifications</span>
         </Button>
 
         <h2 className="mt-8 font-display text-2xl">Your time zone</h2>

@@ -2,7 +2,8 @@ import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createCode, createId, normalizeCode } from "../shared/ids.ts";
 import { assertCanJoin, clampLimit } from "../shared/rules.ts";
-import { assertCanPost, assertCanReply, actionPending, computeStreak } from "../shared/streak.ts";
+import { reminderNotice, sessionPulse } from "../shared/notifyText.ts";
+import { assertCanPost, assertCanReply } from "../shared/streak.ts";
 import { reviewCard } from "../shared/srs.ts";
 import { localDate, localParts, isValidTimeZone } from "../shared/time.ts";
 import type {
@@ -410,35 +411,40 @@ export class Store {
       .map((item) => ({ endpoint: item.endpoint, keys: item.keys }));
   }
 
-  reminderCandidates(now: Date): { member: PublicMember; date: string; subs: PushRecord[] }[] {
-    const due: { member: PublicMember; date: string; subs: PushRecord[] }[] = [];
+  reminderCandidates(now: Date): { member: PublicMember; date: string; subs: PushRecord[]; body: string }[] {
+    const due: { member: PublicMember; date: string; subs: PushRecord[]; body: string }[] = [];
     for (const member of this.db.members) {
       const parts = localParts(member.timezone, now);
       if (parts.hour !== member.reminderHour || parts.minute !== member.reminderMinute) continue;
       if (this.db.reminders.some((item) => item.memberId === member.id && item.date === parts.date)) continue;
-      const streaks = this.db.streaks.filter((streak) => streak.pairId === member.pairId);
-      if (streaks.length === 0) continue;
-      const members = this.db.members
-        .filter((item) => item.pairId === member.pairId)
-        .map((item) => ({ id: item.id, timezone: item.timezone, teaches: item.teaches, displayName: item.displayName }));
-      const missing = streaks.some((streak) => {
-        const snap = computeStreak({
-          startDate: streak.startDate,
-          starterId: streak.starterId || streak.createdBy,
-          dailyLimit: streak.dailyLimit,
-          members,
-          viewerId: member.id,
-          words: this.db.words
-            .filter((word) => word.streakId === streak.id)
-            .map((word) => ({ id: word.id, authorId: word.authorId, localDate: word.localDate, replyText: word.replyText })),
-          now,
-        });
-        return actionPending(snap.turn);
+      const mates = this.db.members.filter((item) => item.pairId === member.pairId);
+      const pulse = sessionPulse({
+        members: mates.map((item) => ({ id: item.id, timezone: item.timezone, teaches: item.teaches, displayName: item.displayName })),
+        streaks: this.db.streaks
+          .filter((streak) => streak.pairId === member.pairId)
+          .map((streak) => ({
+            id: streak.id,
+            startDate: streak.startDate,
+            starterId: streak.starterId || streak.createdBy,
+            createdBy: streak.createdBy,
+            dailyLimit: streak.dailyLimit,
+          })),
+        words: this.db.words
+          .filter((word) => word.pairId === member.pairId)
+          .map((word) => ({ streakId: word.streakId, id: word.id, authorId: word.authorId, localDate: word.localDate, replyText: word.replyText })),
+        viewerId: member.id,
+        timezone: member.timezone,
+        now,
       });
-      if (!missing) continue;
+      if (!pulse.owes) continue;
       const subs = this.db.push.filter((item) => item.memberId === member.id);
       if (subs.length === 0) continue;
-      due.push({ member: publicMember(member), date: parts.date, subs });
+      due.push({
+        member: publicMember(member),
+        date: parts.date,
+        subs,
+        body: reminderNotice(pulse.count, Math.max(0, pulse.deadlineMs - now.getTime())).body,
+      });
     }
     return due;
   }

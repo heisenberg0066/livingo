@@ -1,4 +1,4 @@
-const CACHE = "livingo-v2";
+const CACHE = "livingo-v3";
 
 function asset(path) {
   return new URL(String(path).replace(/^\//, ""), self.registration.scope).href;
@@ -64,6 +64,8 @@ self.addEventListener("push", (event) => {
         body: payload.body || "",
         icon,
         badge: icon,
+        tag: payload.tag || "livingo",
+        renotify: true,
         data: { url: payload.url || asset("") },
       });
     }),

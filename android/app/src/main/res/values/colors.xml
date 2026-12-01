@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="colorPrimary">#2FBE6A</color>
+    <color name="colorPrimaryDark">#178A48</color>
+    <color name="colorAccent">#FFB703</color>
+    <color name="livingoCream">#FFF6EA</color>
+    <color name="livingoInk">#1C2430</color>
+    <color name="livingoMuted">#667085</color>
+    <color name="livingoLeaf">#178A48</color>
+    <color name="livingoLine">#F0E0CF</color>
+</resources>

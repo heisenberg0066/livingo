@@ -46,9 +46,10 @@ export const reviewSchema = z.object({
 });
 
 export const pushSchema = z.object({
-  endpoint: z.string().url(),
+  endpoint: z.string().min(1),
   keys: z.object({
     p256dh: z.string().min(1),
     auth: z.string().min(1),
   }),
+  platform: z.enum(["web", "fcm"]).optional(),
 });

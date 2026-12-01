@@ -1,11 +1,15 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { actionPending, computeStreak, type StreakSnapshot } from "../../shared/streak.ts";
-import { localDate, localParts } from "../../shared/time.ts";
+import { reminderNotice, sessionPulse } from "../../shared/notifyText.ts";
+import { computeStreak, type StreakSnapshot } from "../../shared/streak.ts";
+import { localDate, localParts, nextReminderInstant } from "../../shared/time.ts";
 import type { PublicMember, ReviewGrade, SessionState, Streak, Word } from "../../shared/types.ts";
 import { bakedConnection, DEMO_FLAG, loadConnection, saveConnection, type ConnectionConfig } from "../lib/connection.ts";
 import { createLocalRepo } from "../lib/repo/local.ts";
+import { refreshAndroidPush } from "../lib/androidPush.ts";
+import { isNativeApp } from "../lib/native.ts";
 import { showLocalNotification, PUSH_FLAG } from "../lib/notify.ts";
 import { syncNativeReminder } from "../lib/reminders.ts";
+import { updateHomeWidget } from "../lib/widget.ts";
 import { createRepo, type LivingoRepo } from "../lib/repo/index.ts";
 import type { AttachmentInput, PersonInput } from "../lib/repo/types.ts";
 import { playCheer } from "../lib/sound.ts";
@@ -177,51 +181,98 @@ export function AppProvider({ children }: { children: ReactNode }) {
     completeWatch.current = { key, complete: streak.todayComplete };
   }, [streak, activeStreak]);
 
-  const owesWords = useMemo(() => {
-    if (!session || session.streaks.length === 0) return false;
-    const members = session.members.map((member) => ({
-      id: member.id,
-      timezone: member.timezone,
-      teaches: member.teaches,
-      displayName: member.displayName,
-    }));
-    return session.streaks.some((item) => {
-      const snap = computeStreak({
+  const pulse = useMemo(() => {
+    if (!session) return null;
+    return sessionPulse({
+      members: session.members.map((member) => ({
+        id: member.id,
+        timezone: member.timezone,
+        teaches: member.teaches,
+        displayName: member.displayName,
+      })),
+      streaks: session.streaks.map((item) => ({
+        id: item.id,
         startDate: item.startDate,
         starterId: item.starterId || item.createdBy,
+        createdBy: item.createdBy,
         dailyLimit: item.dailyLimit,
-        members,
-        viewerId: session.me.id,
-        words: session.words
-          .filter((word) => word.streakId === item.id)
-          .map((word) => ({ id: word.id, authorId: word.authorId, localDate: word.localDate, replyText: word.replyText })),
-        now: new Date(clock),
-      });
-      return actionPending(snap.turn);
+      })),
+      words: session.words.map((word) => ({
+        streakId: word.streakId,
+        id: word.id,
+        authorId: word.authorId,
+        localDate: word.localDate,
+        replyText: word.replyText,
+      })),
+      viewerId: session.me.id,
+      timezone: session.me.timezone,
+      now: new Date(clock),
     });
   }, [session, clock]);
 
   useEffect(() => {
-    if (!session) return;
-    void syncNativeReminder(session.me, owesWords).catch(() => undefined);
-  }, [session, owesWords]);
+    if (!session || !pulse) return;
+    const now = new Date(clock);
+    const when = nextReminderInstant(session.me.timezone, session.me.reminderHour, session.me.reminderMinute, now, false);
+    const sameDay = localDate(session.me.timezone, when) === localDate(session.me.timezone, now);
+    const atFire = sessionPulse({
+      members: session.members.map((member) => ({
+        id: member.id,
+        timezone: member.timezone,
+        teaches: member.teaches,
+        displayName: member.displayName,
+      })),
+      streaks: session.streaks.map((item) => ({
+        id: item.id,
+        startDate: item.startDate,
+        starterId: item.starterId || item.createdBy,
+        createdBy: item.createdBy,
+        dailyLimit: item.dailyLimit,
+      })),
+      words: session.words.map((word) => ({
+        streakId: word.streakId,
+        id: word.id,
+        authorId: word.authorId,
+        localDate: word.localDate,
+        replyText: word.replyText,
+      })),
+      viewerId: session.me.id,
+      timezone: session.me.timezone,
+      now: when,
+    });
+    const body = atFire.owes
+      ? reminderNotice(atFire.count, Math.max(0, atFire.deadlineMs - when.getTime())).body
+      : "Your Livingo turn is done for today.";
+    void syncNativeReminder(session.me, pulse.owes && sameDay, body).catch(() => undefined);
+    void updateHomeWidget({
+      streak: String(pulse.count),
+      turn: pulse.headline,
+      deadline: pulse.owes ? pulse.deadlineMs : 0,
+    }).catch(() => undefined);
+  }, [session, pulse, clock]);
 
   useEffect(() => {
-    if (!session) return;
+    if (!session || localStorage.getItem(PUSH_FLAG) !== "1") return;
+    void refreshAndroidPush((subscription) => repo.savePush(subscription)).catch(() => undefined);
+  }, [session?.me.id, repo]);
+
+  useEffect(() => {
+    if (!session || !pulse) return;
     const timer = window.setInterval(() => {
-      if (localStorage.getItem(PUSH_FLAG) === "1" && connection.mode === "server") return;
+      if (isNativeApp()) return;
+      if (localStorage.getItem(PUSH_FLAG) === "1" && (connection.mode === "server" || connection.mode === "supabase")) return;
       const parts = localParts(session.me.timezone, new Date());
       if (parts.hour !== session.me.reminderHour || parts.minute !== session.me.reminderMinute) return;
       const today = localDate(session.me.timezone, new Date());
-      if (!owesWords) return;
+      if (!pulse.owes) return;
       const flag = `livingo.nudged.${session.me.id}.${today}`;
       if (localStorage.getItem(flag)) return;
       if (Notification.permission !== "granted") return;
       localStorage.setItem(flag, "1");
-      void showLocalNotification("Livingo", "It's your turn on Livingo before the day closes.");
+      void showLocalNotification("Livingo", reminderNotice(pulse.count, Math.max(0, pulse.deadlineMs - Date.now())).body);
     }, 20000);
     return () => window.clearInterval(timer);
-  }, [session, connection.mode, owesWords]);
+  }, [session, connection.mode, pulse]);
 
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;

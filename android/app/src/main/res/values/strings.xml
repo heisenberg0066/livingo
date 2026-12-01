@@ -4,4 +4,5 @@
     <string name="title_activity_main">Livingo</string>
     <string name="package_name">app.livingo.pair</string>
     <string name="custom_url_scheme">app.livingo.pair</string>
+    <string name="widget_description">Streak, whose turn it is, and the time left today.</string>
 </resources>
